@@ -16,6 +16,7 @@ public sealed class QuickArchiveTests
             foreach (var folder in folders) await File.WriteAllTextAsync(Path.Combine(folder, "same.txt"), Path.GetFileName(folder));
             var engine = new SharpCompressArchiveEngine();
             var archive = await new QuickArchiveService(engine).CompressAsync([.. folders, folders[0]]);
+            Assert.AreEqual(Path.GetFileName(root) + ".zip", Path.GetFileName(archive));
             var entries = await engine.ListAsync(archive);
             foreach (var folder in folders)
             {
@@ -26,6 +27,25 @@ public sealed class QuickArchiveTests
             }
             Assert.HasCount(2, entries.Where(entry => !entry.IsDirectory).ToArray());
             Assert.HasCount(1, Directory.GetFiles(root, "*.zip"));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public async Task MultipleFilesUseTheirContainingFolderNameAndPreserveExistingArchives()
+    {
+        var root = TemporaryDirectory();
+        try
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(root, "D")).FullName;
+            var sources = new[] { "first.txt", "second.txt" }.Select(name => Path.Combine(folder, name)).ToArray();
+            foreach (var source in sources) await File.WriteAllTextAsync(source, Path.GetFileName(source));
+            var service = new QuickArchiveService(new SharpCompressArchiveEngine());
+            var first = await service.CompressAsync(sources);
+            var second = await service.CompressAsync(sources.Reverse().ToArray());
+            Assert.AreEqual("D.zip", Path.GetFileName(first));
+            Assert.AreEqual("D (2).zip", Path.GetFileName(second));
+            Assert.AreEqual("first", QuickArchiveService.GetCompressionName([sources[0], sources[0]]));
         }
         finally { Directory.Delete(root, true); }
     }

@@ -107,6 +107,12 @@ On Windows 11, the Explorer compression command may appear under `Show more opti
 
 Generative AI tools, including OpenAI ChatGPT and Codex, were used as assistants during parts of this project's development and documentation. AI-generated suggestions and content were reviewed and edited by the project author before being incorporated.
 
+## 묶음 압축 이름·불필요한 암호 입력 수정 (1.2.14)
+
+같은 폴더의 여러 파일·폴더를 하나로 압축하면 첫 번째 선택 항목 대신 그 항목들이 들어 있는 폴더명을 사용합니다. 예를 들어 D 폴더 안의 여러 항목은 D.zip이 됩니다. 새 압축 창의 기본 이름에도 적용하며, 같은 이름의 기존 압축은 번호를 붙여 보존합니다.
+
+공통 암호 옵션을 켜도 암호가 없는 압축은 입력창 없이 해제합니다. 암호가 필요한 압축을 처음 만났을 때만 입력받아 나머지 압축에 재사용하며, 다른 암호가 필요한 파일은 다시 입력할 수 있습니다. 일반·우클릭·단축키·일괄 해제에 동일하게 적용합니다.
+
 ## 단축키·우클릭의 공통 암호 설정 (1.2.13)
 
 **설정 → 단축키 → 단축키·우클릭 해제 시 공통 암호 사용**을 체크하면 탐색기의 '폴더에 풀기', 메뉴 문자 키, 앱의 압축 풀기 단축키와 일괄 해제에서도 작업 시작 시 암호를 한 번 입력합니다. 선택한 압축 파일·분할 조각을 정리한 뒤 그 암호로 일괄 해제하며, 다른 암호가 필요한 파일은 재입력할 수 있습니다. 취소하면 파일을 풀지 않습니다. 체크 상태만 저장하며 암호는 설정 파일에 저장하지 않습니다.

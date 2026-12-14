@@ -11,6 +11,7 @@ namespace ZCompression.App;
 
 public partial class NewArchiveWindow : Window, INotifyPropertyChanged
 {
+    private string _suggestedStem = "";
     public NewArchiveWindow(IEnumerable<string>? initialSources = null, AppSettings? settings = null, bool separate = false)
     {
         InitializeComponent();
@@ -19,6 +20,7 @@ public partial class NewArchiveWindow : Window, INotifyPropertyChanged
         SeparateEnabled.IsChecked = separate;
         LocationBox.Text = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         FileNameBox.Text = LocalizationManager.Instance["DefaultArchiveName"];
+        _suggestedStem = StripArchiveExtension(FileNameBox.Text);
         settings ??= new AppSettings();
         SelectedLevel = settings.GetDefaultCompressionLevel();
         SelectedFormat = settings.GetDefaultArchiveFormat();
@@ -54,6 +56,7 @@ public partial class NewArchiveWindow : Window, INotifyPropertyChanged
     private void OnRemoveSelected(object sender, RoutedEventArgs e)
     {
         foreach (var item in SourceList.SelectedItems.Cast<CompressionSourceItem>().ToArray()) Sources.Remove(item);
+        UpdateSuggestedName();
     }
 
     private void OnBrowseDestination(object sender, RoutedEventArgs e)
@@ -114,7 +117,19 @@ public partial class NewArchiveWindow : Window, INotifyPropertyChanged
             var size = isDirectory ? 0 : new FileInfo(path).Length;
             Sources.Add(new CompressionSourceItem(path, Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar)), isDirectory, size));
         }
-        if (Sources.Count == 1 && StripArchiveExtension(FileNameBox.Text) == StripArchiveExtension(LocalizationManager.Instance["DefaultArchiveName"])) FileNameBox.Text = StripArchiveExtension(Sources[0].Name) + CurrentExtension();
+        UpdateSuggestedName();
+    }
+
+    private void UpdateSuggestedName()
+    {
+        if (StripArchiveExtension(FileNameBox.Text) != _suggestedStem) return;
+        _suggestedStem = Sources.Count switch
+        {
+            0 => StripArchiveExtension(LocalizationManager.Instance["DefaultArchiveName"]),
+            1 => StripArchiveExtension(Sources[0].Name),
+            _ => QuickArchiveService.GetCompressionName(SelectedSources),
+        };
+        FileNameBox.Text = _suggestedStem + CurrentExtension();
     }
 
     private string CurrentExtension() => FormatBox.SelectedItem is ComboBoxItem { Tag: string tag } ? tag switch { "Rar" => ".rar", "SevenZip" => ".7z", "Tar" => ".tar", "TarGZip" => ".tar.gz", _ => ".zip" } : ".zip";

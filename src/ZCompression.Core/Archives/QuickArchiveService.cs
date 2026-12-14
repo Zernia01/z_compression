@@ -10,7 +10,7 @@ public sealed class QuickArchiveService(IArchiveEngine engine)
         var first = paths[0].TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var parent = destinationDirectory is null ? Path.GetDirectoryName(first) ?? throw new ArgumentException("Select a file or folder, rather than a drive root.", nameof(sources)) : Path.GetFullPath(destinationDirectory);
         Directory.CreateDirectory(parent);
-        var name = Directory.Exists(first) ? Path.GetFileName(first) : Path.GetFileNameWithoutExtension(first);
+        var name = GetCompressionName(paths);
         var extension = format switch
         {
             ArchiveFormat.Zip => ".zip", ArchiveFormat.SevenZip => ".7z", ArchiveFormat.Rar => ".rar",
@@ -26,6 +26,17 @@ public sealed class QuickArchiveService(IArchiveEngine engine)
             return Publish(parent, string.IsNullOrWhiteSpace(name) ? "Archive" : name, extension, temporary, isDirectory: false, cancellationToken);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    }
+
+    public static string GetCompressionName(IReadOnlyList<string> sources)
+    {
+        if (sources.Count == 0) throw new ArgumentException("At least one source is required.", nameof(sources));
+        var paths = sources.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var first = paths[0].TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (paths.Length == 1) return Directory.Exists(first) ? Path.GetFileName(first) : Path.GetFileNameWithoutExtension(first);
+        var parent = Path.GetDirectoryName(first) ?? Path.GetPathRoot(first)!;
+        var name = Path.GetFileName(parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        return string.IsNullOrWhiteSpace(name) ? Path.GetPathRoot(first)!.TrimEnd('\\', '/', ':') : name;
     }
 
     public async Task<string> ExtractAsync(string archivePath, string? password = null,

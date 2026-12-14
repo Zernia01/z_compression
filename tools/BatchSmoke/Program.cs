@@ -144,6 +144,7 @@ internal static class Program
             encryptedVm.SetUseSharedPasswordForExtraction(true);
             await encryptedVm.SaveSettingsAsync();
             if (!(await preferencesService.LoadAsync()).UseSharedPasswordForExtraction) throw new Exception("Shortcut password preference did not persist.");
+            encryptedVm = new MainViewModel(engine, localization, preferencesService, await preferencesService.LoadAsync());
             var sharedPrompts = 0;
             encryptedVm.RequestArchivePassword = title =>
             {
@@ -151,17 +152,25 @@ internal static class Program
                 sharedPrompts++;
                 return "common-password";
             };
-            await encryptedVm.ExtractManyAsync(encryptedArchives, Path.Combine(root, "configured-shortcut-password"));
+            await encryptedVm.ExtractManyAsync([archives[0], .. encryptedArchives, archives[1]], Path.Combine(root, "configured-shortcut-password"));
             if (sharedPrompts != 1) throw new Exception("Shortcut extraction did not ask exactly once for grouped encrypted volumes.");
             await encryptedVm.ExtractManyAsync(encryptedArchives, Path.Combine(root, "explicit-shared-password"), "common-password");
             if (sharedPrompts != 1) throw new Exception("An explicit password prompted twice when the setting was enabled.");
-            await encryptedVm.ExtractAsync(encryptedArchives[^1], Path.Combine(root, "configured-single-extraction"));
+            var singleVm = new MainViewModel(engine, localization, preferencesService, await preferencesService.LoadAsync()) { RequestArchivePassword = encryptedVm.RequestArchivePassword };
+            await singleVm.ExtractAsync(encryptedArchives[^1], Path.Combine(root, "configured-single-extraction"));
             if (sharedPrompts != 2) throw new Exception("The app extraction shortcut ignored the shared-password setting.");
-            encryptedVm.RequestArchivePassword = _ => null;
+            var canceledVm = new MainViewModel(engine, localization, preferencesService, await preferencesService.LoadAsync()) { RequestArchivePassword = _ => null };
             var canceledPasswordOutput = Path.Combine(root, "canceled-password");
-            try { await encryptedVm.ExtractManyAsync(encryptedArchives, canceledPasswordOutput); throw new Exception("Canceled password was ignored."); }
+            try { await canceledVm.ExtractManyAsync(encryptedArchives, canceledPasswordOutput); throw new Exception("Canceled password was ignored."); }
             catch (OperationCanceledException) { }
-            if (encryptedVm.IsBusy || Directory.Exists(canceledPasswordOutput)) throw new Exception("Canceled password started extraction or left the UI busy.");
+            if (canceledVm.IsBusy || (Directory.Exists(canceledPasswordOutput) && Directory.EnumerateFileSystemEntries(canceledPasswordOutput).Any())) throw new Exception("Canceled password left extracted files or the UI busy.");
+            var plainVm = new MainViewModel(engine, localization, preferencesService, await preferencesService.LoadAsync())
+            {
+                RequestArchivePassword = _ => throw new Exception("An unencrypted archive requested a password."),
+            };
+            await plainVm.ExtractAsync(archives[0], Path.Combine(root, "plain-normal"));
+            await plainVm.QuickExtractAsync(archives[1]);
+            await plainVm.ExtractManyAsync(archives, Path.Combine(root, "plain-batch"));
             var ordinaryVm = new MainViewModel(engine, localization, preferencesService, preferences);
             var ordinaryPrompts = 0;
             ordinaryVm.RequestArchivePassword = _ => { ordinaryPrompts++; return "common-password"; };
@@ -174,6 +183,7 @@ internal static class Program
             foreach (var archive in separateArchives)
                 if ((await engine.ListAsync(archive)).Count(entry => !entry.IsDirectory) != 1) throw new Exception("Separate compression combined unrelated sources.");
             var combined = await new QuickArchiveService(engine).CompressAsync(independentSources, destinationDirectory: Path.Combine(root, "combined-archive"));
+            if (Path.GetFileName(combined) != Path.GetFileName(root) + ".zip") throw new Exception("Combined compression did not use the containing folder name.");
             if ((await engine.ListAsync(combined)).Count(entry => !entry.IsDirectory) != 2) throw new Exception("Combined compression lost selected sources.");
             var passwordDialog = new NewArchiveWindow(independentSources, preferences, separate: true);
             if (((System.Windows.Controls.CheckBox)passwordDialog.FindName("SeparateEnabled")).IsChecked != true ||
@@ -181,6 +191,10 @@ internal static class Program
                 ((System.Windows.Controls.PasswordBox)passwordDialog.FindName("PasswordBox")).IsEnabled)
                 throw new Exception("Compression mode or password checkbox initialization failed.");
             passwordDialog.Close();
+            var namingDialog = new NewArchiveWindow(independentSources, preferences);
+            if (((System.Windows.Controls.TextBox)namingDialog.FindName("FileNameBox")).Text != Path.GetFileName(root) + ".zip")
+                throw new Exception("The new archive dialog did not use the source folder name.");
+            namingDialog.Close();
             vm.PropertyChanged += (_, e) => { if (e.PropertyName == "Status" && vm.Status.Contains("(2/3)", StringComparison.Ordinal)) vm.Cancel(); };
             var canceled = Path.Combine(root, "canceled");
             try { await vm.ExtractManyAsync(archives, canceled); throw new Exception("Batch cancellation was ignored."); }

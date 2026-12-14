@@ -131,8 +131,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public async Task ExtractAsync(string archive, string destination) => await WithOperation(async token =>
     {
         Status = _localization["Extracting"];
-        if (RequestConfiguredSharedPassword() is { } shared) _archivePasswords[Path.GetFullPath(archive)] = shared;
-        await WithArchivePassword(archive, password => _engine.ExtractAsync(new ExtractionRequest(archive, destination, password, GetArchiveEncoding(archive).Encoding), CreateProgress(), token));
+        await WithArchivePassword(archive, password => _engine.ExtractAsync(new ExtractionRequest(archive, destination, password, GetArchiveEncoding(archive).Encoding), CreateProgress(), token), new ExtractionPasswordBatch(Settings.UseSharedPasswordForExtraction));
         Status = _localization["ExtractionComplete"];
     });
 
@@ -170,8 +169,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public async Task QuickExtractAsync(string archive) => await WithOperation(async token =>
     {
         Status = _localization["Extracting"];
-        if (RequestConfiguredSharedPassword() is { } shared) _archivePasswords[Path.GetFullPath(archive)] = shared;
-        await WithArchivePassword(archive, password => new QuickArchiveService(_engine).ExtractAsync(archive, password, CreateProgress(), token, legacyEncoding: GetArchiveEncoding(archive).Encoding, avoidDuplicateFolder: Settings.AvoidDuplicateExtractionFolder));
+        await WithArchivePassword(archive, password => new QuickArchiveService(_engine).ExtractAsync(archive, password, CreateProgress(), token, legacyEncoding: GetArchiveEncoding(archive).Encoding, avoidDuplicateFolder: Settings.AvoidDuplicateExtractionFolder), new ExtractionPasswordBatch(Settings.UseSharedPasswordForExtraction));
         Status = _localization["ExtractionComplete"];
     });
 
@@ -179,13 +177,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         var paths = archives.Select(SplitArchiveService.GetFirstVolume).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (paths.Length == 0 || paths.Any(path => !File.Exists(path) || !IsArchivePath(path))) throw new InvalidDataException("Select supported archives.");
-        sharedPassword ??= RequestConfiguredSharedPassword();
+        var passwords = new ExtractionPasswordBatch(Settings.UseSharedPasswordForExtraction || sharedPassword is not null) { Password = sharedPassword };
         IProgress<ArchiveProgress> progress = CreateProgress();
         for (var index = 0; index < paths.Length; index++)
         {
             token.ThrowIfCancellationRequested();
             var archive = paths[index];
-            if (sharedPassword is not null) _archivePasswords[archive] = sharedPassword;
             Status = $"{_localization["Extracting"]} ({index + 1}/{paths.Length}) · {Path.GetFileName(archive)}";
             var position = index;
             var batchProgress = new InlineProgress<ArchiveProgress>(value => progress.Report(value with
@@ -193,20 +190,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 Percent = (position * 100d + value.Percent) / paths.Length,
                 CurrentFile = $"[{position + 1}/{paths.Length}] {Path.GetFileName(archive)} · {value.CurrentFile}"
             }));
-            await WithArchivePassword(archive, password => new QuickArchiveService(_engine).ExtractAsync(archive, password, batchProgress, token, destination, GetArchiveEncoding(archive).Encoding, Settings.AvoidDuplicateExtractionFolder));
-            if (sharedPassword is not null && _archivePasswords.TryGetValue(archive, out var accepted)) sharedPassword = accepted;
+            await WithArchivePassword(archive, password => new QuickArchiveService(_engine).ExtractAsync(archive, password, batchProgress, token, destination, GetArchiveEncoding(archive).Encoding, Settings.AvoidDuplicateExtractionFolder), passwords);
         }
         ProgressPercent = 100;
         Status = _localization["ExtractionComplete"];
     });
 
     private sealed class InlineProgress<T>(Action<T> report) : IProgress<T> { public void Report(T value) => report(value); }
-    private string? RequestConfiguredSharedPassword()
+    private sealed class ExtractionPasswordBatch(bool enabled)
     {
-        if (!Settings.UseSharedPasswordForExtraction) return null;
-        var password = RequestArchivePassword?.Invoke(_localization["ExtractSharedPassword"]);
-        if (string.IsNullOrEmpty(password)) throw new OperationCanceledException();
-        return password;
+        public bool Enabled { get; } = enabled;
+        public string? Password { get; set; }
     }
     public async Task CompressSeparatelyAsync(IReadOnlyList<string> sources, string? destination = null, ArchiveFormat? format = null, CompressionPreset? level = null, string? password = null, long? volumeSize = null) => await WithOperation(async token =>
     {
@@ -394,16 +388,18 @@ public sealed class MainViewModel : INotifyPropertyChanged
     }
 
     private bool MatchesSearch(string name) => string.IsNullOrWhiteSpace(SearchText) || name.Contains(SearchText, StringComparison.CurrentCultureIgnoreCase);
-    private async Task<T> WithArchivePassword<T>(string archivePath, Func<string?, Task<T>> action)
+    private async Task<T> WithArchivePassword<T>(string archivePath, Func<string?, Task<T>> action, ExtractionPasswordBatch? batch = null)
     {
         var fullPath = Path.GetFullPath(archivePath);
         _archivePasswords.TryGetValue(fullPath, out var password);
+        if (batch?.Enabled == true && batch.Password is not null) password = batch.Password;
         while (true)
         {
             try
             {
                 var result = await action(password);
                 if (password is not null) _archivePasswords[fullPath] = password;
+                if (batch?.Enabled == true && password is not null) batch.Password = password;
                 return result;
             }
             catch (Exception exception) when (RequestArchivePassword is not null &&
@@ -411,14 +407,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
                  exception is SharpCompress.Common.InvalidFormatException && exception.Message.Equals("bad password", StringComparison.OrdinalIgnoreCase)))
             {
                 _archivePasswords.Remove(fullPath);
-                password = RequestArchivePassword(archivePath);
+                var title = batch?.Enabled == true && batch.Password is null && password is null ? _localization["ExtractSharedPassword"] : archivePath;
+                password = RequestArchivePassword(title);
                 if (password is null) throw new OperationCanceledException();
             }
         }
     }
 
-    private Task WithArchivePassword(string archivePath, Func<string?, Task> action) =>
-        WithArchivePassword(archivePath, async password => { await action(password); return true; });
+    private Task WithArchivePassword(string archivePath, Func<string?, Task> action, ExtractionPasswordBatch? batch = null) =>
+        WithArchivePassword(archivePath, async password => { await action(password); return true; }, batch);
 
     private async Task WithOperation(Func<CancellationToken, Task> operation)
     {
