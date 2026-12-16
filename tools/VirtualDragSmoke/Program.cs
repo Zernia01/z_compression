@@ -28,9 +28,22 @@ internal static class Program
     private static async Task RunAsync()
     {
         VerifyAppOwnedDrop();
+        await VerifyDestinationFallbackAsync();
         Marshal.ThrowExceptionForHR(OleInitialize(IntPtr.Zero));
         VerifyAccessibleInterop();
-        Console.WriteLine($"PASS: read-only Explorer view protocol probe, available views={ShellDropDestination.ProbeShellViews()}.");
+        VerifyDestinationMatching();
+        var probe = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probeThread = new Thread(() =>
+        {
+            var initialized = OleInitialize(IntPtr.Zero);
+            try { Marshal.ThrowExceptionForHR(initialized); probe.TrySetResult(ShellDropDestination.ProbeShellViews()); }
+            catch (Exception error) { probe.TrySetException(error); }
+            finally { if (initialized >= 0) OleUninitialize(); }
+        }) { IsBackground = true };
+        probeThread.SetApartmentState(ApartmentState.STA);
+        probeThread.Start();
+        try { Console.WriteLine($"PASS: read-only Explorer view protocol probe, available views={await probe.Task.WaitAsync(TimeSpan.FromSeconds(3))}."); }
+        catch (TimeoutException) { Console.WriteLine("INFO: the optional live Explorer probe timed out; deterministic native/fallback checks continue."); }
         var root = Path.Combine(Path.GetTempPath(), "z-compression-virtual-drag-smoke", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var heartbeat = 0;
@@ -120,6 +133,53 @@ internal static class Program
             Console.WriteLine("PASS: native folder hit-test accessibility interface layout.");
         }
         finally { if (accessible is not null) Marshal.ReleaseComObject(accessible); DestroyWindow(handle); }
+    }
+
+    private static void VerifyDestinationMatching()
+    {
+        if (!ShellDropDestination.DisplayNameMatches("日本語 폴더", "日本語 폴더", @"C:\日本語 폴더") ||
+            !ShellDropDestination.DisplayNameMatches("日本語 폴더\n수정한 날짜: 2026-12-16", "日本語 폴더", @"C:\日本語 폴더") ||
+            !ShellDropDestination.DisplayNameMatches("이름: 日本語 폴더\r\n파일 폴더", "日本語 폴더", @"C:\日本語 폴더") ||
+            !ShellDropDestination.DisplayNameMatches(@"C:\日本語 폴더", "日本語 폴더", @"C:\日本語 폴더") ||
+            ShellDropDestination.DisplayNameMatches("folder 2", "folder", @"C:\folder"))
+            throw new InvalidOperationException("Explorer accessibility labels were matched incorrectly.");
+
+        var parent = CreateWindowEx(0, "STATIC", "view", 0x80000000, 0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        var child = CreateWindowEx(0, "STATIC", "content", 0x40000000, 0, 0, 1, 1, parent, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        var sibling = CreateWindowEx(0, "STATIC", "other tab", 0x40000000, 0, 0, 1, 1, parent, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        try
+        {
+            if (parent == IntPtr.Zero || child == IntPtr.Zero || sibling == IntPtr.Zero) throw new InvalidOperationException("Could not create destination test windows.");
+            if (!ShellDropDestination.ViewMatches(parent, child) || !ShellDropDestination.ViewMatches(child, parent) ||
+                ShellDropDestination.ViewMatches(child, sibling) || ShellDropDestination.ViewMatches(IntPtr.Zero, IntPtr.Zero))
+                throw new InvalidOperationException("Folder view matching accepted another tab or rejected a nested content view.");
+        }
+        finally { DestroyWindow(child); DestroyWindow(sibling); DestroyWindow(parent); }
+        Console.WriteLine("PASS: modern Explorer accessibility labels, nested folder views and rejection of sibling tabs.");
+    }
+
+    private static async Task VerifyDestinationFallbackAsync()
+    {
+        var chosen = 0;
+        var automatic = await DropDestinationSelection.ResolveOrChooseAsync(_ => Task.FromResult(new ShellDropResolution("automatic", null)), _ => throw new Exception("An automatic drop unexpectedly opened a picker."), CancellationToken.None);
+        if (automatic != "automatic") throw new Exception("The confirmed destination was lost.");
+        var fallback = await DropDestinationSelection.ResolveOrChooseAsync(_ => Task.FromResult(new ShellDropResolution(null, "initial folder")), result =>
+        {
+            if (result.InitialDirectory != "initial folder") throw new Exception("The picker lost the captured folder.");
+            chosen++; return "chosen folder";
+        }, CancellationToken.None);
+        if (fallback != "chosen folder" || chosen != 1) throw new Exception("Unresolved drops did not use the chosen folder.");
+        var canceled = await DropDestinationSelection.ResolveOrChooseAsync(_ => Task.FromException<ShellDropResolution>(new TimeoutException()), _ => null, CancellationToken.None);
+        if (canceled is not null) throw new Exception("Canceled folder picking selected an extraction destination.");
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        try
+        {
+            await DropDestinationSelection.ResolveOrChooseAsync(_ => throw new Exception("Canceled resolving started."), _ => throw new Exception("Canceled resolving opened a picker."), cancellation.Token);
+            throw new Exception("Cancellation was ignored.");
+        }
+        catch (OperationCanceledException) { }
+        Console.WriteLine("PASS: automatic destinations, unresolved/timeout picker fallback and cancellation without extraction.");
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateWindowEx(uint extended, string className, string title, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);

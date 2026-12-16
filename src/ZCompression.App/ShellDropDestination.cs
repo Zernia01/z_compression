@@ -2,10 +2,12 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Windows.Automation;
 
 namespace ZCompression.App;
 
 internal sealed record ShellDropLocation(int X, int Y, IntPtr View, IntPtr Root, bool Desktop);
+internal sealed record ShellDropResolution(string? Destination, string? InitialDirectory);
 
 internal static class ShellDropDestination
 {
@@ -22,9 +24,9 @@ internal static class ShellDropDestination
         return new(point.X, point.Y, view, root, rootClass is "Progman" or "WorkerW");
     }
 
-    internal static async Task<string?> ResolveAsync(ShellDropLocation location, CancellationToken token)
+    internal static async Task<ShellDropResolution> ResolveAsync(ShellDropLocation location, CancellationToken token)
     {
-        var result = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var result = new TaskCompletionSource<ShellDropResolution>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
             var initialized = OleInitialize(IntPtr.Zero);
@@ -34,15 +36,14 @@ internal static class ShellDropDestination
         }) { IsBackground = true, Name = "Archive drop folder resolver" };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        return await result.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+        return await result.Task.WaitAsync(TimeSpan.FromSeconds(3), token);
     }
 
-    private static string? Resolve(ShellDropLocation location)
+    private static ShellDropResolution Resolve(ShellDropLocation location)
     {
         // A closed/navigated-away view must never be guessed as another destination.
-        if (!IsWindow(location.View)) return null;
+        if (!IsWindow(location.View)) return new(null, null);
         var hit = HitItem(location);
-        if (hit is null) return null;
         object? shell = null, windows = null;
         try
         {
@@ -53,7 +54,8 @@ internal static class ShellDropDestination
                 try
                 {
                     folder = ((dynamic)shell!).NameSpace(0);
-                    return ResolveFolder(folder, hit.Value, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+                    var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                    return new(hit is null ? null : ResolveFolder(folder, hit.Value, desktop), desktop);
                 }
                 finally { Release(folder); }
             }
@@ -69,12 +71,13 @@ internal static class ShellDropDestination
                     document = ((dynamic)window).Document;
                     folder = ((dynamic)document).Folder;
                     self = ((dynamic)folder).Self;
-                    return ResolveFolder(folder, hit.Value, (string)((dynamic)self).Path);
+                    var background = (string)((dynamic)self).Path;
+                    return new(hit is null ? null : ResolveFolder(folder, hit.Value, background), Directory.Exists(background) ? background : null);
                 }
                 catch (COMException) { }
                 finally { Release(self); Release(folder); Release(document); Release(window); }
             }
-            return null;
+            return new(null, null);
         }
         finally { Release(windows); Release(shell); }
     }
@@ -95,8 +98,8 @@ internal static class ShellDropDestination
                 try
                 {
                     item = ((dynamic)items).Item(i);
-                    if (!string.Equals((string)((dynamic)item).Name, hit.Name, StringComparison.CurrentCultureIgnoreCase)) continue;
                     var path = (string)((dynamic)item).Path;
+                    if (!DisplayNameMatches(hit.Name, (string)((dynamic)item).Name, path)) continue;
                     if (!Directory.Exists(path)) return null;
                     if (result is not null && !result.Equals(path, StringComparison.OrdinalIgnoreCase)) return null;
                     result = Path.GetFullPath(path);
@@ -110,11 +113,15 @@ internal static class ShellDropDestination
 
     private static (bool Item, string? Name)? HitItem(ShellDropLocation location)
     {
+        var underPoint = WindowFromPoint(new Point(location.X, location.Y));
+        if (underPoint != location.View && !IsChild(location.View, underPoint)) return null;
+        var automation = HitAutomationItem(location);
+        if (automation is not null) return automation;
         IAccessibleHit? accessible = null;
         try
         {
             if (AccessibleObjectFromPoint(new Point(location.X, location.Y), out accessible, out var child) < 0 || accessible is null) return null;
-            for (var depth = 0; depth < 6; depth++)
+            for (var depth = 0; depth < 16; depth++)
             {
                 var role = accessible.GetRole(child);
                 if (role is int value)
@@ -134,7 +141,45 @@ internal static class ShellDropDestination
         finally { Release(accessible); }
     }
 
-    private static bool MatchesView(object window, IntPtr expected) => GetViewWindow(window) == expected;
+    private static (bool Item, string? Name)? HitAutomationItem(ShellDropLocation location)
+    {
+        try
+        {
+            // Resolve only elements still beneath the exact captured view.
+            var underPoint = WindowFromPoint(new Point(location.X, location.Y));
+            if (underPoint != location.View && !IsChild(location.View, underPoint)) return null;
+            var element = AutomationElement.FromPoint(new System.Windows.Point(location.X, location.Y));
+            for (var depth = 0; element is not null && depth < 16; depth++)
+            {
+                var current = element.Current;
+                if (current.ControlType == ControlType.ListItem || current.ControlType == ControlType.DataItem || current.ControlType == ControlType.TreeItem)
+                    return (true, current.Name);
+                if (current.ControlType == ControlType.List || current.ControlType == ControlType.DataGrid)
+                    return (false, null);
+                if (new IntPtr(current.NativeWindowHandle) == location.View) break;
+                element = TreeWalker.ControlViewWalker.GetParent(element);
+            }
+        }
+        catch (Exception error) when (error is COMException or ElementNotAvailableException or InvalidOperationException or UnauthorizedAccessException) { }
+        return null;
+    }
+
+    internal static bool DisplayNameMatches(string hit, string displayName, string path)
+    {
+        if (string.Equals(hit, displayName, StringComparison.CurrentCultureIgnoreCase) ||
+            string.Equals(hit, path, StringComparison.OrdinalIgnoreCase)) return true;
+        // Modern Explorer may append accessibility details after the name.
+        var firstLine = hit.Split(['\r', '\n'], 2)[0];
+        if (string.Equals(firstLine, displayName, StringComparison.CurrentCultureIgnoreCase)) return true;
+        var colon = firstLine.IndexOf(':');
+        return colon >= 0 && string.Equals(firstLine[(colon + 1)..].TrimStart(), displayName, StringComparison.CurrentCultureIgnoreCase);
+    }
+
+    internal static bool ViewMatches(IntPtr actual, IntPtr expected) =>
+        actual != IntPtr.Zero && expected != IntPtr.Zero &&
+        (actual == expected || IsChild(actual, expected) || IsChild(expected, actual));
+
+    private static bool MatchesView(object window, IntPtr expected) => ViewMatches(GetViewWindow(window), expected);
 
     internal static int ProbeShellViews()
     {
@@ -196,6 +241,7 @@ internal static class ShellDropDestination
     [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr handle);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr handle, uint flags);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr handle);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr handle, StringBuilder name, int size);
     [DllImport("oleacc.dll")] private static extern int AccessibleObjectFromPoint(Point point, [MarshalAs(UnmanagedType.Interface)] out IAccessibleHit? accessible, [MarshalAs(UnmanagedType.Struct)] out object child);
 }

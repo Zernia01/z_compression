@@ -107,6 +107,10 @@ On Windows 11, the Explorer compression command may appear under `Show more opti
 
 Generative AI tools, including OpenAI ChatGPT and Codex, were used as assistants during parts of this project's development and documentation. AI-generated suggestions and content were reviewed and edited by the project author before being incorporated.
 
+## 드래그 해제 대상 폴더 인식 개선 (1.2.15)
+
+프로그램 밖으로 끌어 압축을 풀 때 최신 탐색기의 UI Automation 정보와 기존 접근성 정보를 함께 사용하고, 중첩된 폴더 뷰와 상세 설명이 붙은 폴더 이름을 인식합니다. 다른 탭이나 다른 항목의 경로로 추측하지 않으며, 자동 확인에 실패하거나 응답이 늦으면 오류 대신 해제할 폴더를 직접 선택할 수 있습니다. 폴더 선택을 취소하면 해제를 시작하지 않습니다. 기존 앱 진행 창과 덮어쓰기 확인은 유지합니다.
+
 ## 묶음 압축 이름·불필요한 암호 입력 수정 (1.2.14)
 
 같은 폴더의 여러 파일·폴더를 하나로 압축하면 첫 번째 선택 항목 대신 그 항목들이 들어 있는 폴더명을 사용합니다. 예를 들어 D 폴더 안의 여러 항목은 D.zip이 됩니다. 새 압축 창의 기본 이름에도 적용하며, 같은 이름의 기존 압축은 번호를 붙여 보존합니다.

@@ -257,8 +257,20 @@ public partial class MainWindow : Window
                 var manifest = createManifest();
                 var location = ArchiveDestinationDrag.Drag(manifest);
                 if (location is null) return null;
-                var destination = await ShellDropDestination.ResolveAsync(location, token);
-                if (destination is null) throw new NotSupportedException(LocalizationManager.Instance["DropFolderUnsupported"]);
+                var destination = await DropDestinationSelection.ResolveOrChooseAsync(
+                    cancellation => ShellDropDestination.ResolveAsync(location, cancellation),
+                    resolved =>
+                {
+                    var picker = new OpenFolderDialog
+                    {
+                        Title = LocalizationManager.Instance["DropChooseDestination"],
+                        InitialDirectory = resolved.InitialDirectory ?? (location.Desktop
+                            ? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)
+                            : Path.GetDirectoryName(Path.GetFullPath(archive))!),
+                    };
+                    return picker.ShowDialog(this) == true ? picker.FolderName : null;
+                }, token);
+                if (destination is null) return null;
                 var existing = await Task.Run(() => ArchiveDropExtraction.CountExistingFiles(destination, archive, manifest, token), token);
                 if (existing > 0 && MessageBox.Show(this, string.Format(LocalizationManager.Instance["DropOverwriteConfirm"], existing), "z_compression", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return null;
                 var password = _viewModel.GetDragExportPassword(manifest.Any(entry => entry.IsEncrypted));
